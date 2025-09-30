@@ -9,11 +9,11 @@ solution.py
 
 class Solver:
 
-    def __init__(self, game_env):
-        self.game_env = game_env
+    def __init__(self, game_env: GameEnv):
+        self.game_env: GameEnv  = game_env
         self.ql_iterations = 0
         self.ql_epsilon = None
-
+        self.states = None
         #
         #
         # TODO: Define any class instance variables you require (e.g. dictionary mapping state to VI value) here.
@@ -39,14 +39,17 @@ class Solver:
         """
         Initialise any variables required before the start of Value Iteration.
         """
-        #
-        # TODO: Implement any initialisation for Value Iteration (e.g. building a list of states) here. You should not
-        #  perform value iteration in this method.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        pass
-
+        # Getting all reachable states
+        self.states = self._get_reachable_states_bfs()
+        
+        self.transition_table = {}
+        
+        for state in self.states:
+            self.transitions[state] = {}
+            for action in self.game_env.ACTIONS:
+                self.transition_table[state][action] = self._get_transition_outcomes(state, action)
+           
+        self.values = {state: 0.0 for state in self.states}
     def vi_is_converged(self):
         """
         Check if Value Iteration has reached convergence.
@@ -247,12 +250,156 @@ class Solver:
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
         pass
+    
+    def _get_reachable_states_bfs():
+        pass
 
-    # === Helper Methods ===============================================================================================
-    #
-    #
-    # TODO: Add any additional methods here
-    #
-    #
+    def _thoughts(self, state, action):
+        """Returns list of (next_state, probability, reward, is_terminal)
 
-
+        Args:
+            state (_type_): current state
+            action (_type_): current action
+        """
+        # transitions[state][action] = [(next_state, prob, reward, terminal), ...]
+        self.transitions = {}
+        standing_tile = self.game_env.grid_data[state.row + 1][state.col]
+        
+        # Walking right on trapdoor
+        # walk right (0.2) and trapdoor not on
+        # walk right (0.2) and trapdoor not on
+        # walk right (0.6) and trapdoor not on
+        
+        # walk right and trapdoor on
+        # add all prob
+        
+        # Walking left
+        # jump
+        # climb
+        # drop
+        
+    
+    def _get_transition_outcomes(self, state, action):
+        """
+        Returns list of (next_state, probability, reward, is_terminal) for given state and action.
+        """
+        standing_tile = self.game_env.grid_data[state.row + 1][state.col]
+        
+        if action in {self.game_env.WALK_LEFT, self.game_env.WALK_RIGHT, self.game_env.JUMP}:
+            if standing_tile not in {self.TRAPDOOR, self.SOLID_TILE, self.LADDER_TILE}:
+                # Prerequisite not satisfied - can only walk/jump on trapdoors, solids, or ladders
+                return []
+        elif action == self.game_env.CLIMB:
+            if self.grid_data[state.row][state.col] != self.LADDER_TILE:
+                # Prerequisite not satisfied - must be at ladder to climb
+                return []
+        else:
+            if standing_tile not in {self.AIR_TILE, self.LADDER_TILE, self.TRAPDOOR, self.CHEESE_TRAP}:
+                # Prerequisite not satisfied - can only drop through air, trapdoor (if open), ladder, or cheese trap
+                return []
+        
+        outcomes = []
+        
+        # Compute probabilistic actions for the drop action 
+        if action == self.game_env.DROP:
+            current_tile = self.game_env.grid_data[state.row][state.col]
+        
+            if current_tile == self.game_env.LADDER_TILE:
+                # Outcome 1: slip 2 down
+                prob1 = self.game_env.ladder_fall_prob
+                movement = (2, 0)
+                direction = (1, 0)
+                
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob1, reward, is_terminal))
+                # Outcome 2: drop 1 down
+                prob2 = 1 - self.game_env.ladder_fall_prob
+                movement = (1, 0)
+                direction = (1, 0)
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob2, reward, is_terminal))
+            else: # Air, Trapdoor or Cheese Trap tile.
+                # One outcome: drop 1 down
+                prob = 1.0
+                movement = (1,0)
+                direction = (1, 0)
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob, reward, is_terminal))
+        
+        # Compute probabilistic actions for the Climb action 
+        elif action == self.game_env.CLIMB:
+            if current_tile == self.game_env.LADDER_TILE:
+                # Outcome 1: slip 2 down
+                prob1 = self.ladder_fall_prob
+                movement = (2, 0) # go down by 2
+                direction = (1, 0) # going down the row
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob1, reward, is_terminal))
+                
+                # Outcome 2: climb up 1
+                prob2 = 1 - self.ladder_fall_prob
+                movement = (1, 0)
+                direction = (-1, 0)
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob2, reward, is_terminal))
+        
+        elif action == self.game_env.JUMP:
+            if standing_tile in {self.game_env.LADDER_TILE, self.game_env.SOLID_TILE, self.game_env.TRAPDOOR}:
+                prob1 = self.game_env.jump_prob
+                movement = (2, 0)
+                direction = (-1, 0)
+                
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob1, reward, is_terminal))
+                
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=True)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob1, reward, is_terminal))
+                
+                prob2 = 1 - self.game_env.jump_prob
+                movement = (1, 0)
+                direction = (-1, 0)
+                
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob2, reward, is_terminal))
+                
+                collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=True)
+                reward = self._get_reward(action, collision, game_over)
+                is_terminal = game_over or self.game_env.is_solved(next_state)
+                outcomes.append((next_state, prob2, reward, is_terminal))
+                
+                      
+            
+            
+            
+        elif action == self.game_env.WALK_LEFT:
+            pass
+        elif action == self.game_env.WALK_RIGHT:
+            pass
+        
+        return outcomes
+    
+    def _get_reward(self, action, collision, game_over):
+        reward = -1 * self.game_env.ACTION_COST[action]
+        if collision:
+            reward -= self.game_env.collision_penalty
+        elif game_over:
+            reward -= self.game_env.game_over_penalty
+        
+        return reward
+            
