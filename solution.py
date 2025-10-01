@@ -28,6 +28,8 @@ class Solver:
         # maybe do it later on.
         self.policy = {}     
         
+        self.iteration_count = 0
+        
 
     @staticmethod
     def get_student_number():
@@ -36,8 +38,8 @@ class Solver:
 
     @staticmethod
     def get_testcases():
-        # return [1, 2, 3, 4, 5]
-        return [1, 2]
+        return [1, 2, 3, 4, 5]
+        # return [1, 2]
 
     @staticmethod
     def get_solution():
@@ -49,22 +51,30 @@ class Solver:
     def vi_initialise(self):
         all_states = self._get_reachable_states_bfs()
         self.all_states = all_states
-        print(f"DEBUG vi_initialise: Total states from BFS: {len(all_states)}")
+        # print(f"DEBUG vi_initialise: Total states from BFS: {len(all_states)}")
         
         self.terminal_states = set()
         self.states = set()
         
         for state in all_states:
-            if self.game_env.is_solved(state) or self.game_env.is_game_over(state):
+            if self.game_env.is_solved(state):
                 self.terminal_states.add(state)
+                # Goal state has value 0 (no more costs incurred)
+                self.values[state] = 0.0
+            elif self.game_env.is_game_over(state):
+                self.terminal_states.add(state)
+                # game over penalty
+                self.values[state] = -self.game_env.game_over_penalty
             else:
                 self.states.add(state)
+                # Non-terminal states start at 0
+                self.values[state] = 0.0
         
-        print(f"DEBUG vi_initialise: Non-terminal states: {len(self.states)}")
-        print(f"DEBUG vi_initialise: Terminal states: {len(self.terminal_states)}")
-    
-        # ... rest of your code
-        
+        # print(f"DEBUG vi_initialise: Non-terminal states: {len(self.states)}")
+        # print(f"DEBUG vi_initialise: Terminal states: {len(self.terminal_states)}")
+
+        # rest of the code builds the transition table
+
         # Build the transition table and store it
         # we exclude terminal states because we want states to terminal state
         # not a terminal state -> to next action, [No]
@@ -73,34 +83,32 @@ class Solver:
             for action in self.game_env.ACTIONS:
                 self.transition_table[state][action] = self._get_transition_outcomes(state, action)
         
-        # but remember that we cannot access terminal states in table
-        # access it through this dictionary below
-        self.values = {state: 0.0 for state in self.all_states}
-        
-        # Initialize policy arbitrarily for non-terminal states
-        # self.policy = {state: list(GameEnv.ACTIONS)[0] for state in self.states}
+        self.last_diff = float('inf')
         
     def vi_is_converged(self):
-        if not hasattr(self, "last_diff"):
-            return False
-        if not hasattr(self, "iteration_count"):
-            self.iteration_count = 0
-        self.iteration_count += 1
-
-        return self.iteration_count > 1 and self.last_diff < self.game_env.epsilon
+        # just check if we've done at least one iteration 
+        # and that the difference is below epsilon
+        return self.iteration_count > 0 and self.last_diff < self.game_env.epsilon
 
 
     def vi_iteration(self):
+        self.iteration_count += 1
         self.old_values = self.values.copy()
         new_values = {}
         new_policy = {}
         max_diff = 0.0
 
+        # Only update non-terminal states
         for s in self.states:
             best_q = -float("inf")
             best_action = None
+            
+            # find a way to skip invalid actuions maybe
 
             for a in GameEnv.ACTIONS:
+                if a not in self.transition_table[s] or not self.transition_table[s][a]:
+                    # Skip invalid actions
+                    continue  
                 q_value = 0
                 for next_state, prob, reward, is_terminal in self.transition_table[s][a]:
                     q_value += prob * (reward + self.game_env.gamma * self.old_values.get(next_state, 0.0))
@@ -108,15 +116,20 @@ class Solver:
                     best_q = q_value
                     best_action = a
 
-            new_values[s] = best_q
-            new_policy[s] = best_action
-            diff = abs(best_q - self.old_values.get(s, 0.0))
-            if diff > max_diff:
-                max_diff = diff
+            # only update if we found a valid action and its
+            # good for optimisation
+            if best_action is not None:
+                new_values[s] = best_q
+                new_policy[s] = best_action
+                diff = abs(new_values[s] - self.old_values.get(s, 0.0))
+                if diff > max_diff:
+                    max_diff = diff
 
         # update after sweep
-        self.values.update(new_values)
-        self.policy = new_policy
+        for s in new_values:
+            self.values[s] = new_values[s]
+        
+        self.policy.update(new_policy)
 
         # keep the max_diff for convergence check
         self.last_diff = max_diff
@@ -152,19 +165,21 @@ class Solver:
         return self.values.get(state, 0.0)
 
     def vi_select_action(self, state: GameState):
-        if hasattr(self, 'policy') and state in self.policy:
-            action = self.policy[state]
-            # Verify action is valid
-            if state in self.transition_table and action in self.transition_table[state]:
-                if self.transition_table[state][action]:  # Has outcomes
-                    return action
+        # First check if we have a pre-computed policy
+        if state in self.policy:
+            return self.policy[state]
         
-        # Compute best valid action
+        # Otherwise compute best action on the fly
         best_action = None
         best_q = -float('inf')
         
-        for action in GameEnv.ACTIONS:
-            outcomes = self.transition_table.get(state, {}).get(action, [])
+        for action in self.game_env.ACTIONS:
+            # Check if this state-action pair exists in transition table
+            if state in self.transition_table and action in self.transition_table[state]:
+                outcomes = self.transition_table[state][action]
+            else:
+                # Try to compute outcomes for this state-action pair
+                outcomes = self.transition_table[state][action]
             if not outcomes:  # Skip invalid actions
                 continue
                 
@@ -582,4 +597,3 @@ class Solver:
             reward -= self.game_env.game_over_penalty
         
         return reward
-            
