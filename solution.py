@@ -10,68 +10,119 @@ solution.py
 class Solver:
 
     def __init__(self, game_env: GameEnv):
+        # TODO: Define any class instance variables you require (e.g. dictionary mapping state to VI value) here.
         self.game_env: GameEnv  = game_env
         self.ql_iterations = 0
         self.ql_epsilon = None
-        self.states = None
-        #
-        #
-        # TODO: Define any class instance variables you require (e.g. dictionary mapping state to VI value) here.
-        #
-        #
+        # Get terminal and valid states seperately
+        # set to remove duplicate values
+        self.terminal_states = set()
+        self.states = set()
+        self.all_states = []
+        
+        self.transition_table = {}
+        self.values = {}
+        
+        self.converged = False
+        # initialize policy arbitrarily -> but we don't have any at the moment
+        # maybe do it later on.
+        self.policy = {}     
+        
 
     @staticmethod
     def get_student_number():
         """Please enter your student number as a return string to this method."""
-        return "0"
+        return "48829678"
 
     @staticmethod
     def get_testcases():
-        return [1, 2, 3, 4, 5]
+        # return [1, 2, 3, 4, 5]
+        return [1, 2]
 
     @staticmethod
     def get_solution():
-        return ["value_iteration", "policy_iteration", "q-learning"]
+        # return ["value_iteration", "policy_iteration", "q-learning"]
+        return ["value_iteration"]
 
     # === Value Iteration ==============================================================================================
 
     def vi_initialise(self):
-        """
-        Initialise any variables required before the start of Value Iteration.
-        """
-        # Getting all reachable states
-        self.states = self._get_reachable_states_bfs()
+        all_states = self._get_reachable_states_bfs()
+        self.all_states = all_states
+        print(f"DEBUG vi_initialise: Total states from BFS: {len(all_states)}")
         
-        self.transition_table = {}
+        self.terminal_states = set()
+        self.states = set()
         
+        for state in all_states:
+            if self.game_env.is_solved(state) or self.game_env.is_game_over(state):
+                self.terminal_states.add(state)
+            else:
+                self.states.add(state)
+        
+        print(f"DEBUG vi_initialise: Non-terminal states: {len(self.states)}")
+        print(f"DEBUG vi_initialise: Terminal states: {len(self.terminal_states)}")
+    
+        # ... rest of your code
+        
+        # Build the transition table and store it
+        # we exclude terminal states because we want states to terminal state
+        # not a terminal state -> to next action, [No]
         for state in self.states:
-            self.transitions[state] = {}
+            self.transition_table[state] = {}
             for action in self.game_env.ACTIONS:
                 self.transition_table[state][action] = self._get_transition_outcomes(state, action)
-           
-        self.values = {state: 0.0 for state in self.states}
+        
+        # but remember that we cannot access terminal states in table
+        # access it through this dictionary below
+        self.values = {state: 0.0 for state in self.all_states}
+        
+        # Initialize policy arbitrarily for non-terminal states
+        # self.policy = {state: list(GameEnv.ACTIONS)[0] for state in self.states}
+        
     def vi_is_converged(self):
-        """
-        Check if Value Iteration has reached convergence.
-        :return: True if converged, False otherwise
-        """
-        #
-        # TODO: Implement code to check if Value Iteration has reached convergence here.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        pass
+        if not hasattr(self, "last_diff"):
+            return False
+        if not hasattr(self, "iteration_count"):
+            self.iteration_count = 0
+        self.iteration_count += 1
+
+        return self.iteration_count > 1 and self.last_diff < self.game_env.epsilon
+
 
     def vi_iteration(self):
-        """
-        Perform a single iteration of Value Iteration (i.e. loop over the state space once).
-        """
-        #
-        # TODO: Implement code to perform a single iteration of Value Iteration here.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        pass
+        self.old_values = self.values.copy()
+        new_values = {}
+        new_policy = {}
+        max_diff = 0.0
+
+        for s in self.states:
+            best_q = -float("inf")
+            best_action = None
+
+            for a in GameEnv.ACTIONS:
+                q_value = 0
+                for next_state, prob, reward, is_terminal in self.transition_table[s][a]:
+                    q_value += prob * (reward + self.game_env.gamma * self.old_values.get(next_state, 0.0))
+                if q_value > best_q:
+                    best_q = q_value
+                    best_action = a
+
+            new_values[s] = best_q
+            new_policy[s] = best_action
+            diff = abs(best_q - self.old_values.get(s, 0.0))
+            if diff > max_diff:
+                max_diff = diff
+
+        # update after sweep
+        self.values.update(new_values)
+        self.policy = new_policy
+
+        # keep the max_diff for convergence check
+        self.last_diff = max_diff
+
+
+    
 
     def vi_plan_offline(self):
         """
@@ -98,20 +149,34 @@ class Solver:
         #
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
-        pass
+        return self.values.get(state, 0.0)
 
     def vi_select_action(self, state: GameState):
-        """
-        Retrieve the optimal action for the given state (based on values computed by Value Iteration).
-        :param state: the current state
-        :return: optimal action for the given state (element of GameEnv.ACTIONS)
-        """
-        #
-        # TODO: Implement code to return the optimal action for the given state (based on your stored VI values) here.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        pass
+        if hasattr(self, 'policy') and state in self.policy:
+            action = self.policy[state]
+            # Verify action is valid
+            if state in self.transition_table and action in self.transition_table[state]:
+                if self.transition_table[state][action]:  # Has outcomes
+                    return action
+        
+        # Compute best valid action
+        best_action = None
+        best_q = -float('inf')
+        
+        for action in GameEnv.ACTIONS:
+            outcomes = self.transition_table.get(state, {}).get(action, [])
+            if not outcomes:  # Skip invalid actions
+                continue
+                
+            q_value = 0
+            for next_state, prob, reward, is_terminal in outcomes:
+                q_value += prob * (reward + self.game_env.gamma * self.values.get(next_state, 0.0))
+            
+            if q_value > best_q:
+                best_q = q_value
+                best_action = action
+        
+        return best_action if best_action else list(GameEnv.ACTIONS)[0]
 
     # === Policy Iteration =============================================================================================
 
@@ -251,9 +316,28 @@ class Solver:
         #
         pass
     
-    def _get_reachable_states_bfs():
-        pass
-    
+    def _get_reachable_states_bfs(self):
+        init_state = self.game_env.get_init_state()
+        reached = {init_state}
+        queue = [init_state]
+        
+        while queue:
+            # Pop it from the front
+            current_state = queue.pop(0)
+            
+            # Try all actions
+            for action in self.game_env.ACTIONS:
+                outcomes = self._get_transition_outcomes(current_state, action)
+                
+                for next_state, p, r, terminal in outcomes:
+                    if next_state not in reached:
+                        reached.add(next_state)
+                        if not terminal: 
+                            queue.append(next_state)
+                        
+        return reached
+        
+        
     def _add_outcome(self, outcomes, state, action, movement, direction, prob, trapdoor_open=False):
         # Optimised for readability later on
        collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=trapdoor_open)
@@ -266,6 +350,8 @@ class Solver:
         """
         Returns list of (next_state, probability, reward, is_terminal) for given state and action.
         """
+        if not (0 < state.row < self.game_env.n_rows - 1 and 0 < state.col < self.game_env.n_cols - 1):
+            return []  # State is at boundary, shouldn't happen but be safe
         standing_tile = self.game_env.grid_data[state.row + 1][state.col]
         
         if action in {self.game_env.WALK_LEFT, self.game_env.WALK_RIGHT, self.game_env.JUMP}:
@@ -273,7 +359,7 @@ class Solver:
                 # Prerequisite not satisfied - can only walk/jump on trapdoors, solids, or ladders
                 return []
         elif action == self.game_env.CLIMB:
-            if self.game_env[state.row][state.col] != self.LADDER_TILE:
+            if self.game_env.grid_data[state.row][state.col] != self.game_env.LADDER_TILE:
                 # Prerequisite not satisfied - must be at ladder to climb
                 return []
         else:
@@ -329,7 +415,7 @@ class Solver:
                 outcomes.append((next_state, prob1, reward, is_terminal))
                 
                 # Outcome 2: climb up 1
-                prob2 = 1 - self.ladder_fall_prob
+                prob2 = 1 - self.game_env.ladder_fall_prob
                 movement = (1, 0)
                 direction = (-1, 0)
                 collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=False)
@@ -482,6 +568,8 @@ class Solver:
         unique_outcomes = {}
         for next_state, prob, reward, is_terminal in outcomes:
             key = (next_state, reward, is_terminal)
+            # aggregate numbers in case actions and states are the same
+            # but with different probabilities.
             unique_outcomes[key] = unique_outcomes.get(key, 0) + prob
         
         return [(n, p, r, t) for (n, r, t), p in unique_outcomes.items()]
@@ -490,7 +578,7 @@ class Solver:
         reward = -1 * self.game_env.ACTION_COST[action]
         if collision:
             reward -= self.game_env.collision_penalty
-        elif game_over:
+        if game_over:  # ← Change to 'if'
             reward -= self.game_env.game_over_penalty
         
         return reward
