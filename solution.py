@@ -24,7 +24,7 @@ class Solver:
         self.values = {}
         
         self.converged = False
-        # initialize policy arbitrarily -> but we don't have any at the moment
+        # initialise policy arbitrarily -> but we don't have any at the moment
         # maybe do it later on.
         self.policy = {}     
         
@@ -44,7 +44,7 @@ class Solver:
     @staticmethod
     def get_solution():
         # return ["value_iteration", "policy_iteration", "q-learning"]
-        return ["value_iteration"]
+        return ["value_iteration", "policy_iteration"]
 
     # === Value Iteration ==============================================================================================
 
@@ -59,12 +59,14 @@ class Solver:
         for state in all_states:
             if self.game_env.is_solved(state):
                 self.terminal_states.add(state)
-                # Goal state has value 0 (no more costs incurred)
+                # Goal state has value 0  basically
                 self.values[state] = 0.0
+                
             elif self.game_env.is_game_over(state):
                 self.terminal_states.add(state)
-                # game over penalty
+                # game over penalty over here 
                 self.values[state] = -self.game_env.game_over_penalty
+                
             else:
                 self.states.add(state)
                 # Non-terminal states start at 0
@@ -90,7 +92,6 @@ class Solver:
         # and that the difference is below epsilon
         return self.iteration_count > 0 and self.last_diff < self.game_env.epsilon
 
-
     def vi_iteration(self):
         self.iteration_count += 1
         self.old_values = self.values.copy()
@@ -99,43 +100,38 @@ class Solver:
         max_diff = 0.0
 
         # Only update non-terminal states
-        for s in self.states:
+        for state in self.states:
             best_q = -float("inf")
             best_action = None
             
             # find a way to skip invalid actuions maybe
 
-            for a in GameEnv.ACTIONS:
-                if a not in self.transition_table[s] or not self.transition_table[s][a]:
+            for action in GameEnv.ACTIONS:
+                if action not in self.transition_table[state] or not self.transition_table[state][action]:
                     # Skip invalid actions
                     continue  
-                q_value = 0
-                for next_state, prob, reward, is_terminal in self.transition_table[s][a]:
-                    q_value += prob * (reward + self.game_env.gamma * self.old_values.get(next_state, 0.0))
-                if q_value > best_q:
-                    best_q = q_value
-                    best_action = a
+                Q_VALUE = 0
+                for next_state, prob, reward, is_terminal in self.transition_table[state][action]:
+                    Q_VALUE += prob * (reward + self.game_env.gamma * self.old_values.get(next_state, 0.0))
+                if Q_VALUE > best_q:
+                    best_q = Q_VALUE
+                    best_action = action
 
             # only update if we found a valid action and its
             # good for optimisation
             if best_action is not None:
-                new_values[s] = best_q
-                new_policy[s] = best_action
-                diff = abs(new_values[s] - self.old_values.get(s, 0.0))
+                new_values[state] = best_q
+                new_policy[state] = best_action
+                diff = abs(new_values[state] - self.old_values.get(state, 0.0))
                 if diff > max_diff:
                     max_diff = diff
 
         # update after sweep
-        for s in new_values:
-            self.values[s] = new_values[s]
-        
+        for state in new_values: self.values[state] = new_values[state]
         self.policy.update(new_policy)
 
         # keep the max_diff for convergence check
         self.last_diff = max_diff
-
-
-    
 
     def vi_plan_offline(self):
         """
@@ -169,7 +165,7 @@ class Solver:
         if state in self.policy:
             return self.policy[state]
         
-        # Otherwise compute best action on the fly
+        # Otherwise compute best action on the fly if we really have to
         best_action = None
         best_q = -float('inf')
         
@@ -178,9 +174,10 @@ class Solver:
             if state in self.transition_table and action in self.transition_table[state]:
                 outcomes = self.transition_table[state][action]
             else:
-                # Try to compute outcomes for this state-action pair
-                outcomes = self.transition_table[state][action]
-            if not outcomes:  # Skip invalid actions
+                # Trying to compute outcomes for this state-action pair
+                outcomes = self._get_transition_outcomes(state, action)
+                # Skip invalid actions
+            if not outcomes:  
                 continue
                 
             q_value = 0
@@ -191,7 +188,7 @@ class Solver:
                 best_q = q_value
                 best_action = action
         
-        return best_action if best_action else list(GameEnv.ACTIONS)[0]
+        return best_action if best_action else list(self.game_env.ACTIONS)[0]
 
     # === Policy Iteration =============================================================================================
 
@@ -205,19 +202,52 @@ class Solver:
         #
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
-        pass
+        all_states = self._get_reachable_states_bfs()
+        self.all_states = all_states
+        
+        self.terminal_states = set()
+        self.states = set()
+        
+        # Initialising values
+        self.values = {}
+        for state in all_states:
+            if self.game_env.is_solved(state):
+                self.terminal_states.add(state)
+                self.values[state] = 0.0
+            elif self.game_env.is_game_over(state):
+                self.terminal_states.add(state)
+                self.values[state] = -self.game_env.game_over_penalty
+            else:
+                self.states.add(state)
+                self.values[state] = 0.0
+        
+        # Building transition table for non-terminal states
+        self.transition_table = {}
+        for state in self.states:
+            self.transition_table[state] = {}
+            for action in self.game_env.ACTIONS:
+                self.transition_table[state][action] = self._get_transition_outcomes(state, action)
+                
+        # Initialise policy stochatically
+        for state in self.states:
+            for action in self.game_env.ACTIONS:
+                if self.transition_table[state][action]:
+                    # pick it
+                    self.policy[state] = action
+                    # move on to the next state
+                    break
 
     def pi_is_converged(self):
         """
         Check if Policy Iteration has reached convergence.
         :return: True if converged, False otherwise
         """
-        #
-        # TODO: Implement code to check if Policy Iteration has reached convergence here.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        pass
+        if not hasattr(self, "old_policy"): return False
+        
+        for state in self.states:
+            if self.policy.get(state) != self.old_policy.get(state):
+                return False
+        return True
 
     def pi_iteration(self):
         """
@@ -229,8 +259,48 @@ class Solver:
         #
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
-        pass
-
+        # Policy Evaluation
+        self.old_policy = self.policy.copy()
+        
+        while True:
+            old_values = self.values.copy()
+            
+            for state in self.states:
+                # get the action from the current policy
+                action = self.policy[state]
+                
+                VALUE = 0
+                for next_state, prob, reward, is_terminal in self.transition_table[state][action]:
+                    VALUE += prob * (reward + self.game_env.gamma * old_values.get(next_state, 0.0))
+                
+                # updatign values for improvement later on
+                self.values[state] = VALUE
+                
+            max_diff = max(abs(self.values[state] - old_values[state]) for state in self.states) if self.states else 0
+            if max_diff < self.game_env.epsilon: break
+            
+        # Policy improvement
+        newbie_policy = {}
+        for state in self.states:
+            best_q = -float("inf")
+            best_action = None
+            
+            for action in self.game_env.ACTIONS:
+                output = self.transition_table[state][action]
+                # skip None transitive/terminal states
+                if not output: continue
+                Q_VALUE = 0
+                
+                for next_state, prob, reward, is_terminal in output:
+                    Q_VALUE += prob * (reward + self.game_env.gamma * self.values.get(next_state, 0.0))
+                    
+                if Q_VALUE > best_q: 
+                    best_q = Q_VALUE
+                    best_action = action
+            
+            newbie_policy[state] = best_action
+        self.policy = newbie_policy
+                
     def pi_plan_offline(self):
         """
         Plan using Policy Iteration.
@@ -250,12 +320,18 @@ class Solver:
         :param state: the current state
         :return: optimal action for the given state (element of GameEnv.ACTIONS)
         """
-        #
-        # TODO: Implement code to return the optimal action for the given state (based on your stored PI policy) here.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        pass
+        # if its there
+        if state in self.policy:
+            return self.policy[state]
+        
+        # if we can get a transition
+        for action in self.game_env.ACTIONS:
+            outcomes = self._get_transition_outcomes(state, action)
+            if outcomes: return action
+        
+        # return random action otherwise
+        # this is usually at the very beginning though, where policies are stochastic
+        return list(self.game_env.ACTIONS)[0]
 
     # === Q-Learning =============================================================================================
 
@@ -331,6 +407,7 @@ class Solver:
         #
         pass
     
+    #  === Private methods =============================================================================================
     def _get_reachable_states_bfs(self):
         init_state = self.game_env.get_init_state()
         reached = {init_state}
@@ -351,8 +428,7 @@ class Solver:
                             queue.append(next_state)
                         
         return reached
-        
-        
+         
     def _add_outcome(self, outcomes, state, action, movement, direction, prob, trapdoor_open=False):
         # Optimised for readability later on
        collision, game_over, next_state = self.game_env.apply_movement(state, movement=movement, direction=direction, trapdoor_open=trapdoor_open)
@@ -360,7 +436,6 @@ class Solver:
        is_terminal = game_over or self.game_env.is_solved(next_state)
        outcomes.append((next_state, prob, reward, is_terminal))
         
-    
     def _get_transition_outcomes(self, state, action):
         """
         Returns list of (next_state, probability, reward, is_terminal) for given state and action.
@@ -593,7 +668,6 @@ class Solver:
         reward = -1 * self.game_env.ACTION_COST[action]
         if collision:
             reward -= self.game_env.collision_penalty
-        if game_over:  # ← Change to 'if'
-            reward -= self.game_env.game_over_penalty
-        
+        # no game over reward, otherwise its a termial state then
+        # we only add those in init
         return reward
