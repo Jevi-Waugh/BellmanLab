@@ -1,6 +1,7 @@
 from game_env import GameEnv
 from game_state import GameState
-
+import numpy as np
+import random
 """
 solution.py
 
@@ -10,7 +11,7 @@ solution.py
 class Solver:
 
     def __init__(self, game_env: GameEnv):
-        # TODO: Define any class instance variables you require (e.g. dictionary mapping state to VI value) here.
+        # Define any class instance variables you require (e.g. dictionary mapping state to VI value) here.
         self.game_env: GameEnv  = game_env
         self.ql_iterations = 0
         self.ql_epsilon = None
@@ -30,6 +31,26 @@ class Solver:
         
         self.iteration_count = 0
         
+        # For linear algebra PI
+        self.state_list = []  # Ordered list of states for indexing
+        self.state_to_idx = {}  # Map state to index
+        self.action_list = list(GameEnv.ACTIONS)  # Ordered list of actions
+        self.action_to_idx = {a: i for i, a in enumerate(self.action_list)}
+        
+         # Matrices for linear algebra
+         # Transition matrix |S| x |A| x |S|
+        self.T = None  
+        
+         # Reward matrix |S| x |A|
+        self.R = None 
+        
+        # Policy vector |S| (stores action indices)
+        self.policy_vec = None  
+        
+         # Value vector |S|
+        self.values_vec = None 
+        
+    
 
     @staticmethod
     def get_student_number():
@@ -39,12 +60,10 @@ class Solver:
     @staticmethod
     def get_testcases():
         return [1, 2, 3, 4, 5]
-        # return [1, 2]
 
     @staticmethod
     def get_solution():
-        # return ["value_iteration", "policy_iteration", "q-learning"]
-        return ["value_iteration", "policy_iteration"]
+        return ["value_iteration", "policy_iteration", "q-learning"]
 
     # === Value Iteration ==============================================================================================
 
@@ -196,111 +215,123 @@ class Solver:
         """
         Initialise any variables required before the start of Policy Iteration.
         """
-        #
-        # TODO: Implement any initialisation for Policy Iteration (e.g. building a list of states) here. You should not
-        #  perform policy iteration in this method.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        all_states = self._get_reachable_states_bfs()
-        self.all_states = all_states
-        
-        self.terminal_states = set()
-        self.states = set()
-        
-        # Initialising values
-        self.values = {}
-        for state in all_states:
-            if self.game_env.is_solved(state):
-                self.terminal_states.add(state)
-                self.values[state] = 0.0
-            elif self.game_env.is_game_over(state):
-                self.terminal_states.add(state)
-                self.values[state] = -self.game_env.game_over_penalty
-            else:
-                self.states.add(state)
-                self.values[state] = 0.0
-        
-        # Building transition table for non-terminal states
-        self.transition_table = {}
-        for state in self.states:
-            self.transition_table[state] = {}
-            for action in self.game_env.ACTIONS:
-                self.transition_table[state][action] = self._get_transition_outcomes(state, action)
+        # Get all states we can reach
+        self.state_list = list(self._get_reachable_states_bfs())
+        self.state_to_idx = {state: idx for idx, state in enumerate(self.state_list)}
+
+        num_states, num_actions = len(self.state_list), len(self.action_list)
+         # transition probabilities
+        self.T = np.zeros((num_states, num_actions, num_states)) 
+        # expected rewards
+        self.R = np.zeros((num_states, num_actions))             
+        # value estimates
+        self.values_vec = np.zeros(num_states)                   
+
+        self.terminal_states, self.non_terminal_states = set(), set()
+
+
+
+
+        # Work out which states are terminal and which are not
+        for idx, state in enumerate(self.state_list):
+            if self.game_env.is_solved(state) or self.game_env.is_game_over(state):
+                self.terminal_states.add(idx)
                 
-        # Initialise policy stochatically
-        for state in self.states:
-            for action in self.game_env.ACTIONS:
-                if self.transition_table[state][action]:
-                    # pick it
-                    self.policy[state] = action
-                    # move on to the next state
-                    break
+                # solved → value 0, game over → negative penalty
+                self.values_vec[idx] = 0.0 if self.game_env.is_solved(state) else -self.game_env.game_over_penalty
+                # terminal states always stay where they are
+                self.T[idx, :, idx] = 1.0
+            else:
+                self.non_terminal_states.add(idx)
+
+
+
+
+
+        # Build transitions and rewards for non-terminal states
+        for idx in self.non_terminal_states:
+            for action, action_idx in self.action_to_idx.items():
+                outcomes = self._get_transition_outcomes(self.state_list[idx], action)
+                
+                if not outcomes:
+                    # no outcome means invalid action → treat as collision
+                    self.T[idx, action_idx, idx] = 1.0
+                    self.R[idx, action_idx] = -(self.game_env.ACTION_COST[action] + self.game_env.collision_penalty)
+                else:
+                    # fill in probabilities and expected reward
+                    for next_state, prob, reward, _ in outcomes:
+                        self.T[idx, action_idx, self.state_to_idx[next_state]] += prob
+                        self.R[idx, action_idx] += prob * reward
+
+
+
+
+
+        # Start policy with first action that actually leads somewhere (else pick 0)
+        self.policy_vec = np.array([
+            next((a for a in range(num_actions)
+                if not (self.T[idx, a, idx] == 1 and np.sum(self.T[idx, a]) == 1)), 0)
+            for idx in range(num_states)
+        ], dtype=np.int32)
+
+        self.converged = False
+        self.old_policy_vec = None
 
     def pi_is_converged(self):
         """
         Check if Policy Iteration has reached convergence.
         :return: True if converged, False otherwise
         """
-        if not hasattr(self, "old_policy"): return False
-        
-        for state in self.states:
-            if self.policy.get(state) != self.old_policy.get(state):
-                return False
-        return True
+        return self.converged
+
+    def _is_valid_action(self, i, a):
+        return not (self.T[i, a, i] == 1.0 and np.sum(self.T[i, a]) == 1.0)
 
     def pi_iteration(self):
-        """
-        Perform a single iteration of Policy Iteration (i.e. perform one step of policy evaluation and one step of
-        policy improvement).
-        """
-        #
-        # TODO: Implement code to perform a single iteration of Policy Iteration (evaluation + improvement) here.
-        #
-        # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
-        #
-        # Policy Evaluation
-        self.old_policy = self.policy.copy()
+        # keep a copy of the current policy to check convergence later
+        self.old_policy_vec = self.policy_vec.copy()
         
-        while True:
-            old_values = self.values.copy()
+        num_states = len(self.state_list)
+        state_idx = np.arange(num_states)
+
+        # policy-specific transition and reward
+        T_pi = self.T[state_idx, self.policy_vec]
+        R_pi = self.R[state_idx, self.policy_vec]
+
+
+
+
+        # policy evaluation step
+        if self.non_terminal_states:
             
-            for state in self.states:
-                # get the action from the current policy
-                action = self.policy[state]
-                
-                VALUE = 0
-                for next_state, prob, reward, is_terminal in self.transition_table[state][action]:
-                    VALUE += prob * (reward + self.game_env.gamma * old_values.get(next_state, 0.0))
-                
-                # updatign values for improvement later on
-                self.values[state] = VALUE
-                
-            max_diff = max(abs(self.values[state] - old_values[state]) for state in self.states) if self.states else 0
-            if max_diff < self.game_env.epsilon: break
-            
-        # Policy improvement
-        newbie_policy = {}
-        for state in self.states:
-            best_q = -float("inf")
-            best_action = None
-            
-            for action in self.game_env.ACTIONS:
-                output = self.transition_table[state][action]
-                # skip None transitive/terminal states
-                if not output: continue
-                Q_VALUE = 0
-                
-                for next_state, prob, reward, is_terminal in output:
-                    Q_VALUE += prob * (reward + self.game_env.gamma * self.values.get(next_state, 0.0))
-                    
-                if Q_VALUE > best_q: 
-                    best_q = Q_VALUE
-                    best_action = action
-            
-            newbie_policy[state] = best_action
-        self.policy = newbie_policy
-                
+            non_term = sorted(self.non_terminal_states)
+            # (I - γTπ)V = Rπ  → solve for V
+            A = np.eye(len(non_term)) - self.game_env.gamma * T_pi[np.ix_(non_term, non_term)]
+            reward = R_pi[non_term] + self.game_env.gamma * T_pi[np.ix_(non_term, list(self.terminal_states))] @ self.values_vec[list(self.terminal_states)]
+            self.values_vec[non_term] = np.linalg.solve(A, reward)
+
+        # policy improvement step
+        # Q[s,a] = R[s,a] + γ Σ P(s'|s,a)V[s']
+        Q = self.R + self.game_env.gamma * np.einsum("ijk,k->ij", self.T, self.values_vec)
+        self.policy_vec = np.array([
+            max((action for action in range(len(self.action_list)) if self._is_valid_action(state, action)),
+                key=lambda a: Q[state, a],
+                default=self.policy_vec[state])
+            for state in range(num_states)
+        ])
+
+
+
+
+        # check if policy actualluy stopped changing
+        self.converged = np.array_equal(self.policy_vec, self.old_policy_vec)
+
+        # update dict forms for compatibility
+        self.policy = {state: self.action_list[self.policy_vec[i]]
+                    for i, state in enumerate(self.state_list)
+                    if i in self.non_terminal_states}
+        self.values = {state: self.values_vec[i] for i, state in enumerate(self.state_list)}
+  
     def pi_plan_offline(self):
         """
         Plan using Policy Iteration.
@@ -320,18 +351,16 @@ class Solver:
         :param state: the current state
         :return: optimal action for the given state (element of GameEnv.ACTIONS)
         """
-        # if its there
-        if state in self.policy:
+        if state in self.policy: 
             return self.policy[state]
         
-        # if we can get a transition
-        for action in self.game_env.ACTIONS:
-            outcomes = self._get_transition_outcomes(state, action)
-            if outcomes: return action
+        if state in self.state_to_idx:
+            return self.action_list[self.policy_vec[self.state_to_idx[state]]]
         
-        # return random action otherwise
-        # this is usually at the very beginning though, where policies are stochastic
-        return list(self.game_env.ACTIONS)[0]
+        return max(self.game_env.ACTIONS,
+                key=lambda a: sum(p * (r + self.game_env.gamma * self.values.get(ns, 0))
+                                    for ns, p, r, _ in self._get_transition_outcomes(state, a)),
+                default=self.game_env.ACTIONS[0])
 
     # === Q-Learning =============================================================================================
 
@@ -345,7 +374,16 @@ class Solver:
         #
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
-        pass
+        self.q_values = {}
+        self.ql_epsilon = self.game_env.ql_epsilon_start
+
+    def _ql_get_valid_actions(self, state, seed):
+        valid_Actions = []
+        for action in self.game_env.ACTIONS:
+            is_valid, _, _, _ = self.game_env.perform_action(state, action, seed)
+            if is_valid:
+                valid_Actions.append(action)
+        return valid_Actions
 
     def ql_iteration(self):
         """
@@ -360,7 +398,51 @@ class Solver:
         # at the end of an iteration.
         #
         self.ql_iterations += 1
+        
+        state = self.game_env.get_init_state()
+        seed = self.ql_iterations * 48829678 // 3
+        random.seed(seed)
+        game_over = False
+        
+        while not game_over:
+            
+            valid_actions = self._ql_get_valid_actions(state, seed)
+            if not valid_actions: break
+        
+            # select action based on epsilon
+            if random.random() < self.ql_epsilon:
+                action = random.choice(valid_actions)
+                
+            else:
+                action = self.ql_select_action(state)
+                # just to be safe
+                if action not in valid_actions: action = random.choice(valid_actions)
+            
+            
+            # Perform actions will either return a tuple which means that the next_state was valid
+            # if ot returns only True [not a tuple], then game is over
+            valid, reward, next_state, game_over = self.game_env.perform_action(state, action, seed)
+            # We can try another action from another iteration maybe
+            if not valid: continue
+            if state not in self.q_values: self.q_values[state] = {}
+            if action not in self.q_values[state]:
+                self.q_values[state][action] = 0.0
+        
+            if game_over: best_q_value = 0.0
+            
+            elif next_state in self.q_values and self.q_values[next_state]:
+                best_q_value = max(self.q_values[next_state].values())
+                
+            else: best_q_value = 0.0
+            
+            temporal_diff = reward + self.game_env.gamma * best_q_value - self.q_values[state][action]
+            self.q_values[state][action] = self.q_values[state][action] + self.game_env.learning_rate * temporal_diff
+            
+            state = next_state
+            seed += 1
+            
         self.ql_epsilon_decay()
+        
 
     def ql_epsilon_decay(self):
         """
@@ -392,8 +474,10 @@ class Solver:
         #
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
-        pass
-
+        if state not in self.q_values or not self.q_values[state]:
+            return list(self.game_env.ACTIONS)[0]
+        return max(self.q_values[state], key=self.q_values[state].get)
+        
     def ql_get_state_action_value(self, state: GameState, action: str):
         """
         Retrieve the Q-value for a given state-action pair.
@@ -405,7 +489,10 @@ class Solver:
         #
         # In order to ensure compatibility with tester, you should avoid adding additional arguments to this function.
         #
-        pass
+        if state  in self.q_values or self.q_values[state]:
+            return self.q_values[state][action]
+        else: return 0.0
+        
     
     #  === Private methods =============================================================================================
     def _get_reachable_states_bfs(self):
